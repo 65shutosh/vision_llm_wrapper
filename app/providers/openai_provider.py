@@ -40,4 +40,77 @@ class OpenAIProvider(Provider):
             data = r.json()
         text = data["choices"][0]["message"]["content"]
         import json as _json
-        return _json.loads(text)
+        result = _json.loads(text)
+        
+        # Transform response to ensure it matches our expected format
+        return self._transform_response(result)
+    
+    def _transform_response(self, raw_response: Dict[str, Any]) -> Dict[str, Any]:
+        """Transform the raw OpenAI response to match our expected schema"""
+        
+        # If it already has the correct format, return as-is
+        if "detections" in raw_response and isinstance(raw_response["detections"], list):
+            return raw_response
+        
+        # Otherwise, try to transform the response
+        detections = []
+        metrics = {
+            "cracked_length_estimate_m": None,
+            "water_area_percent": None,
+            "tyre_damage_category": None
+        }
+        explanation = raw_response.get("explanation", "Analysis completed")
+        
+        # Handle different response formats that GPT might return
+        for key, value in raw_response.items():
+            if key in ["tyre_damage", "tyre_damaged"] and isinstance(value, dict):
+                if value.get("exists", True) and value.get("type"):
+                    detection = {
+                        "type": value.get("type", "tyre_damaged"),
+                        "confidence": self._normalize_confidence(value.get("confidence", 0.5)),
+                        "severity": value.get("severity"),
+                        "bbox": value.get("bbox")
+                    }
+                    detections.append(detection)
+                    metrics["tyre_damage_category"] = value.get("severity", "detected")
+            
+            elif key in ["water_logging", "water"] and isinstance(value, dict):
+                if value.get("exists", True) and value.get("type"):
+                    detection = {
+                        "type": "water_logging",
+                        "confidence": self._normalize_confidence(value.get("confidence", 0.5)),
+                        "severity": value.get("severity"),
+                        "bbox": value.get("bbox")
+                    }
+                    detections.append(detection)
+                    metrics["water_area_percent"] = value.get("area_percent")
+            
+            elif key in ["wall_cracks", "cracks"] and isinstance(value, dict):
+                if value.get("exists", True) and value.get("type"):
+                    detection = {
+                        "type": value.get("type", "crack_minor"),
+                        "confidence": self._normalize_confidence(value.get("confidence", 0.5)),
+                        "severity": value.get("severity"),
+                        "bbox": value.get("bbox")
+                    }
+                    detections.append(detection)
+                    metrics["cracked_length_estimate_m"] = value.get("length_m")
+        
+        return {
+            "detections": detections,
+            "metrics": metrics,
+            "explanation": explanation
+        }
+    
+    def _normalize_confidence(self, confidence) -> float:
+        """Convert confidence to a float between 0 and 1"""
+        if isinstance(confidence, str):
+            confidence_map = {
+                "very_low": 0.1, "low": 0.3, "medium": 0.5, 
+                "high": 0.8, "very_high": 0.95
+            }
+            return confidence_map.get(confidence.lower(), 0.5)
+        elif isinstance(confidence, (int, float)):
+            return max(0.0, min(1.0, float(confidence)))
+        else:
+            return 0.5
